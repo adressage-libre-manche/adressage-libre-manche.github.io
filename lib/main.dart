@@ -66,32 +66,92 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
+  int _banRequest = 0;
+  final Map<String, List<dynamic>> _banCache = {};
+
+  // BAN WFS: request address points in the visible map area, not the
+  // geocoding search endpoint. Retain bundled labels as an offline fallback.
   void _updateBan(LatLng center, double zoom) {
     _banTimer?.cancel();
-    _banTimer = Timer(const Duration(milliseconds: 220), () {
-      if (!mounted || !_banEnabled || zoom < 13) {
-        if (mounted && _visibleBan.isNotEmpty) setState(() => _visibleBan = []);
-        return;
-      }
+    final requestId = ++_banRequest;
+    if (!_banEnabled || zoom < 13) {
+      if (_visibleBan.isNotEmpty) setState(() => _visibleBan = []);
+      return;
+    }
+    _banTimer = Timer(const Duration(milliseconds: 450), () async {
+      if (!mounted || requestId != _banRequest) return;
       final span = 360.0 / (1 << zoom.floor()) * 1.7;
       final latSpan = span * 0.65;
-      final candidates = <dynamic>[];
-      final seen = <String>{};
-      for (final item in _banLabels) {
-        final row = item as List<dynamic>;
-        final lat = (row[0] as num).toDouble();
-        final lon = (row[1] as num).toDouble();
-        if ((lat - center.latitude).abs() > latSpan ||
-            (lon - center.longitude).abs() > span) continue;
-        final name = row[2].toString();
-        final cell = name + '|' + (lat * 300).round().toString() + '|' + (lon * 300).round().toString();
-        if (seen.add(cell)) candidates.add(row);
-        if (candidates.length >= 110) break;
+      final minLat = center.latitude - latSpan;
+      final maxLat = center.latitude + latSpan;
+      final minLon = center.longitude - span;
+      final maxLon = center.longitude + span;
+      final cacheKey =
+          '${(center.latitude * 100).round()}:${(center.longitude * 100).round()}:${zoom.floor()}';
+      List<dynamic>? labels = _banCache[cacheKey];
+      if (labels == null) {
+        try {
+          final uri = Uri.https('data.geopf.fr', '/wfs/ows', {
+            'SERVICE': 'WFS',
+            'VERSION': '2.0.0',
+            'REQUEST': 'GetFeature',
+            'TYPENAMES': 'BAN.DATA.GOUV:ban',
+            'SRSNAME': 'CRS:84',
+            'BBOX': '$minLon,$minLat,$maxLon,$maxLat,CRS:84',
+            'COUNT': '1500',
+            'OUTPUTFORMAT': 'application/json',
+          });
+          final response =
+              await http.get(uri).timeout(const Duration(seconds: 12));
+          if (response.statusCode != 200) throw StateError('BAN WFS HTTP');
+          final data = jsonDecode(response.body) as Map<String, dynamic>;
+          final features = data['features'] as List<dynamic>? ?? [];
+          final byName = <String, List<dynamic>>{};
+          for (final raw in features) {
+            final feature = raw as Map<String, dynamic>;
+            final props =
+                feature['properties'] as Map<String, dynamic>? ?? {};
+            final geometry =
+                feature['geometry'] as Map<String, dynamic>? ?? {};
+            final coords = geometry['coordinates'];
+            if (coords is! List || coords.length < 2 ||
+                coords[0] is! num || coords[1] is! num) continue;
+            final name = (props['nom_voie'] ?? props['voie'] ??
+                    props['nomVoie'] ?? props['nom_voie_lieu_dit'] ?? '')
+                .toString().trim();
+            if (name.isEmpty) continue;
+            final lat = (coords[1] as num).toDouble();
+            final lon = (coords[0] as num).toDouble();
+            final key = '$name|${(lat * 300).round()}|${(lon * 300).round()}';
+            byName.putIfAbsent(key, () => [lat, lon, name]);
+            if (byName.length >= 110) break;
+          }
+          if (byName.isEmpty) throw StateError('No BAN street labels');
+          labels = byName.values.toList();
+          if (_banCache.length >= 24) _banCache.remove(_banCache.keys.first);
+          _banCache[cacheKey] = labels;
+        } catch (_) {
+          // Do not leave the map empty if the live service is unavailable.
+          final seen = <String>{};
+          labels = [];
+          for (final raw in _banLabels) {
+            final row = raw as List<dynamic>;
+            final lat = (row[0] as num).toDouble();
+            final lon = (row[1] as num).toDouble();
+            if (lat < minLat || lat > maxLat ||
+                lon < minLon || lon > maxLon) continue;
+            final name = row[2].toString();
+            final key = '$name|${(lat * 300).round()}|${(lon * 300).round()}';
+            if (seen.add(key)) labels.add(row);
+            if (labels.length >= 110) break;
+          }
+        }
       }
-      setState(() => _visibleBan = candidates);
+      if (mounted && requestId == _banRequest && _banEnabled) {
+        setState(() => _visibleBan = labels!);
+      }
     });
   }
-
 
   void _suggest(String query) {
     _timer?.cancel();
