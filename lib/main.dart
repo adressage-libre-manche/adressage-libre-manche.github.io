@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
@@ -15,7 +16,7 @@ class GpsMancheApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'GPS Manche',
+      title: 'Adressage Libre Manche',
       theme: ThemeData(colorSchemeSeed: Colors.blue, useMaterial3: true),
       home: const MapScreen(),
       debugShowCheckedModeBanner: false,
@@ -42,6 +43,55 @@ class _MapScreenState extends State<MapScreen> {
   Timer? _timer;
   int _request = 0;
   List<Map<String, dynamic>> _suggestions = [];
+  List<dynamic> _banLabels = [];
+  List<dynamic> _visibleBan = [];
+  Timer? _banTimer;
+  bool _banEnabled = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBan();
+  }
+
+  Future<void> _loadBan() async {
+    try {
+      final raw = await rootBundle.loadString('assets/ban_manche.json');
+      final labels = (jsonDecode(raw) as Map<String, dynamic>)['labels'] as List<dynamic>;
+      if (!mounted) return;
+      _banLabels = labels;
+      _updateBan(const LatLng(49.116, -1.09), 11);
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Données BAN indisponibles.');
+    }
+  }
+
+  void _updateBan(LatLng center, double zoom) {
+    _banTimer?.cancel();
+    _banTimer = Timer(const Duration(milliseconds: 220), () {
+      if (!mounted || !_banEnabled || zoom < 13) {
+        if (mounted && _visibleBan.isNotEmpty) setState(() => _visibleBan = []);
+        return;
+      }
+      final span = 360.0 / (1 << zoom.floor()) * 1.7;
+      final latSpan = span * 0.65;
+      final candidates = <dynamic>[];
+      final seen = <String>{};
+      for (final item in _banLabels) {
+        final row = item as List<dynamic>;
+        final lat = (row[0] as num).toDouble();
+        final lon = (row[1] as num).toDouble();
+        if ((lat - center.latitude).abs() > latSpan ||
+            (lon - center.longitude).abs() > span) continue;
+        final name = row[2].toString();
+        final cell = name + '|' + (lat * 300).round().toString() + '|' + (lon * 300).round().toString();
+        if (seen.add(cell)) candidates.add(row);
+        if (candidates.length >= 110) break;
+      }
+      setState(() => _visibleBan = candidates);
+    });
+  }
+
 
   void _suggest(String query) {
     _timer?.cancel();
@@ -237,6 +287,7 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _banTimer?.cancel();
     _search.dispose();
     _controller.dispose();
     super.dispose();
@@ -245,7 +296,25 @@ class _MapScreenState extends State<MapScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('GPS Manche')),
+      appBar: AppBar(
+        title: const Text('Adressage Libre Manche'),
+        actions: [
+          IconButton(
+            tooltip: _banEnabled ? 'Masquer les noms BAN' : 'Afficher les noms BAN',
+            icon: Icon(_banEnabled ? Icons.layers : Icons.layers_clear),
+            onPressed: () {
+              setState(() {
+                _banEnabled = !_banEnabled;
+                if (!_banEnabled) _visibleBan = [];
+              });
+              if (_banEnabled) {
+                final camera = _controller.camera;
+                _updateBan(camera.center, camera.zoom);
+              }
+            },
+          ),
+        ],
+      ),
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.all(12),
@@ -301,15 +370,42 @@ class _MapScreenState extends State<MapScreen> {
           ),
         Expanded(child: FlutterMap(
           mapController: _controller,
-          options: const MapOptions(
-            initialCenter: LatLng(49.116, -1.09),
+          options: MapOptions(
+            initialCenter: const LatLng(49.116, -1.09),
             initialZoom: 11,
+            onPositionChanged: (camera, _) => _updateBan(camera.center, camera.zoom),
           ),
           children: [
             TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'fr.gpsmanche.app',
             ),
+            if (_banEnabled && _visibleBan.isNotEmpty)
+              MarkerLayer(markers: [
+                for (final item in _visibleBan)
+                  Marker(
+                    point: LatLng((item[0] as num).toDouble(), (item[1] as num).toDouble()),
+                    width: 156,
+                    height: 28,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.88),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            item[2].toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, color: Colors.deepPurple, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ]),
             if (_route.isNotEmpty)
               PolylineLayer(polylines: [
                 Polyline(points: _route, strokeWidth: 5, color: Colors.blue),
