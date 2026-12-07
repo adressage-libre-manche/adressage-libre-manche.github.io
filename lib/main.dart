@@ -392,14 +392,14 @@ class _MapScreenState extends State<MapScreen> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.88),
-                            borderRadius: BorderRadius.circular(4),
+                            color: const Color(0xFF2E7D32).withOpacity(0.94),
+                            borderRadius: BorderRadius.circular(5),
                           ),
                           child: Text(
                             item[2].toString(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11, color: Colors.deepPurple, fontWeight: FontWeight.w600),
+                            style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ),
