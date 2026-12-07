@@ -21,10 +21,10 @@ jobs:
           cache: true
       - name: Generate Flutter web platform
         run: flutter create --platforms=web --project-name gps_manche .
-      - name: Install dependencies
-        run: flutter pub get
       - name: Generate BAN name data
         run: python3 scripts/generate_ban.py
+      - name: Install dependencies
+        run: flutter pub get
       - name: Build web application
         run: flutter build web --release --base-href /
       - name: Configure Pages
