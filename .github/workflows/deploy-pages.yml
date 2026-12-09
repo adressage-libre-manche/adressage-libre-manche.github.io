@@ -1,4 +1,4 @@
-name: Publish Flutter Web to GitHub Pages
+name: Publish lightweight web to GitHub Pages
 on:
   push:
     branches: [main]
@@ -15,24 +15,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-node@v4
         with:
-          channel: stable
-          cache: true
-      - name: Generate Flutter web platform
-        run: flutter create --platforms=web --project-name gps_manche .
-      - name: Generate BAN name data
-        run: python3 scripts/generate_ban.py
-      - name: Install dependencies
-        run: flutter pub get
-      - name: Build web application
-        run: flutter build web --release --base-href /
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-      - name: Upload site
-        uses: actions/upload-pages-artifact@v3
+          node-version: '22'
+      - name: Prepare lightweight website
+        run: |
+          node --check web-static/app.js
+          mkdir -p dist/vendor
+          cp web-static/* dist/
+          npm pack leaflet@1.9.4 --silent
+          tar -xzf leaflet-1.9.4.tgz
+          cp -r package/dist/leaflet.js package/dist/leaflet.css package/dist/images package/LICENSE dist/vendor/
+      - name: Generate BAN fallback
+        run: |
+          python3 scripts/generate_ban.py
+          cp -r assets dist/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
         with:
-          path: build/web
+          path: dist
   deploy:
     environment:
       name: github-pages
