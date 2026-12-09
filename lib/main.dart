@@ -46,45 +46,45 @@ class _MapScreenState extends State<MapScreen> {
   int _request = 0;
   bool _suggesting = false;
   String? _suggestionStatus;
-  final http.Client _addressClient = http.Client();
+  http.Client _addressClient = http.Client();
+  void _cancelAddressRequest() {
+    _addressClient.close();
+    _addressClient = http.Client();
+  }
   List<Map<String, dynamic>> _suggestions = [];
-  List<dynamic> _banLabels = [];
+  Future<List<dynamic>>? _banFallback;
+  http.Client? _banClient;
   List<dynamic> _visibleBan = [];
   Timer? _banTimer;
   bool _banEnabled = true;
   bool _orthoEnabled = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _loadBan();
-  }
-
-  Future<void> _loadBan() async {
+  // Load the bundled fallback only if a live BAN request actually fails.
+  Future<List<dynamic>> _loadBanFallback() async {
     try {
       final raw = await rootBundle.loadString('assets/ban_manche.json');
-      final labels = (jsonDecode(raw) as Map<String, dynamic>)['labels'] as List<dynamic>;
-      if (!mounted) return;
-      _banLabels = labels;
-      _updateBan(const LatLng(49.116, -1.09), 11);
+      return (jsonDecode(raw) as Map<String, dynamic>)['labels'] as List<dynamic>;
     } catch (_) {
-      if (mounted) setState(() => _message = 'Données BAN indisponibles.');
+      return [];
     }
   }
 
   int _banRequest = 0;
   final Map<String, List<dynamic>> _banCache = {};
+  final Map<String, DateTime> _banCacheTimes = {};
 
   // BAN WFS: request address points in the visible map area, not the
   // geocoding search endpoint. Retain bundled labels as an offline fallback.
   void _updateBan(LatLng center, double zoom) {
     _banTimer?.cancel();
     final requestId = ++_banRequest;
+    _banClient?.close();
+    _banClient = null;
     if (!_banEnabled || zoom < 13) {
       if (_visibleBan.isNotEmpty) setState(() => _visibleBan = []);
       return;
     }
-    _banTimer = Timer(const Duration(milliseconds: 450), () async {
+    _banTimer = Timer(const Duration(milliseconds: 650), () async {
       if (!mounted || requestId != _banRequest) return;
       final span = 360.0 / (1 << zoom.floor()) * 1.7;
       final latSpan = span * 0.65;
@@ -94,7 +94,10 @@ class _MapScreenState extends State<MapScreen> {
       final maxLon = center.longitude + span;
       final cacheKey =
           '${(center.latitude * 100).round()}:${(center.longitude * 100).round()}:${zoom.floor()}';
-      List<dynamic>? labels = _banCache[cacheKey];
+      final cachedAt = _banCacheTimes[cacheKey];
+      List<dynamic>? labels = cachedAt != null &&
+              DateTime.now().difference(cachedAt) < const Duration(minutes: 2)
+          ? _banCache[cacheKey] : null;
       if (labels == null) {
         try {
           final uri = Uri.https('data.geopf.fr', '/wfs/ows', {
@@ -107,8 +110,16 @@ class _MapScreenState extends State<MapScreen> {
             'COUNT': '1500',
             'OUTPUTFORMAT': 'application/json',
           });
-          final response =
-              await http.get(uri).timeout(const Duration(seconds: 12));
+          final client = http.Client();
+          _banClient = client;
+          late final http.Response response;
+          try {
+            response = await client.get(uri).timeout(const Duration(seconds: 8));
+          } finally {
+            client.close();
+            if (identical(_banClient, client)) _banClient = null;
+          }
+          if (!mounted || requestId != _banRequest) return;
           if (response.statusCode != 200) throw StateError('BAN WFS HTTP');
           final data = jsonDecode(response.body) as Map<String, dynamic>;
           final features = data['features'] as List<dynamic>? ?? [];
@@ -134,13 +145,21 @@ class _MapScreenState extends State<MapScreen> {
           }
           if (byName.isEmpty) throw StateError('No BAN street labels');
           labels = byName.values.toList();
-          if (_banCache.length >= 24) _banCache.remove(_banCache.keys.first);
+          if (_banCache.length >= 24) {
+            final oldest = _banCache.keys.first;
+            _banCache.remove(oldest);
+            _banCacheTimes.remove(oldest);
+          }
           _banCache[cacheKey] = labels;
+          _banCacheTimes[cacheKey] = DateTime.now();
         } catch (_) {
           // Do not leave the map empty if the live service is unavailable.
+          if (!mounted || requestId != _banRequest) return;
+          final fallback = await (_banFallback ??= _loadBanFallback());
+          if (!mounted || requestId != _banRequest) return;
           final seen = <String>{};
           labels = [];
-          for (final raw in _banLabels) {
+          for (final raw in fallback) {
             final row = raw as List<dynamic>;
             final lat = (row[0] as num).toDouble();
             final lon = (row[1] as num).toDouble();
@@ -176,6 +195,7 @@ class _MapScreenState extends State<MapScreen> {
 
   void _suggest(String query) {
     _timer?.cancel();
+    _cancelAddressRequest();
     final id = ++_request;
     final value = query.trim().replaceAll(RegExp(r'\s+'), ' ');
     final words = value.split(' ').where((word) => word.length >= 2).length;
@@ -219,6 +239,7 @@ class _MapScreenState extends State<MapScreen> {
 
   void _clearAddress() {
     _timer?.cancel();
+    _cancelAddressRequest();
     ++_request;
     ++_routeRequest;
     setState(() {
@@ -241,6 +262,7 @@ class _MapScreenState extends State<MapScreen> {
         as List<dynamic>;
     final point = LatLng((coords[1] as num).toDouble(), (coords[0] as num).toDouble());
     _timer?.cancel();
+    _cancelAddressRequest();
     ++_request;
     setState(() {
       _search.text = (p['label'] ?? '').toString();
@@ -261,6 +283,7 @@ class _MapScreenState extends State<MapScreen> {
     final query = _search.text.trim();
     if (query.isEmpty) return;
     _timer?.cancel();
+    _cancelAddressRequest();
     final id = ++_request;
     setState(() {
       _busy = true;
@@ -413,6 +436,8 @@ class _MapScreenState extends State<MapScreen> {
   void dispose() {
     _timer?.cancel();
     _banTimer?.cancel();
+    ++_banRequest;
+    _banClient?.close();
     _addressClient.close();
     _searchFocus.dispose();
     _search.dispose();
@@ -449,7 +474,13 @@ class _MapScreenState extends State<MapScreen> {
             onPressed: () {
               setState(() {
                 _banEnabled = !_banEnabled;
-                if (!_banEnabled) _visibleBan = [];
+                if (!_banEnabled) {
+                  _visibleBan = [];
+                  _banTimer?.cancel();
+                  ++_banRequest;
+                  _banClient?.close();
+                  _banClient = null;
+                }
               });
               if (_banEnabled) {
                 final camera = _controller.camera;
