@@ -42,6 +42,9 @@ class _MapScreenState extends State<MapScreen> {
   bool _busy = false;
   Timer? _timer;
   int _request = 0;
+  bool _suggesting = false;
+  String? _suggestionStatus;
+  final http.Client _addressClient = http.Client();
   List<Map<String, dynamic>> _suggestions = [];
   List<dynamic> _banLabels = [];
   List<dynamic> _visibleBan = [];
@@ -154,29 +157,60 @@ class _MapScreenState extends State<MapScreen> {
     });
   }
 
+  Uri _addressUri(String query, int limit) =>
+      Uri.https('data.geopf.fr', '/geocodage/search', {
+        'q': query,
+        'index': 'address',
+        'depcode': '50',
+        'autocomplete': '1',
+        'limit': '$limit',
+      });
+
+  bool _inManche(Map<String, dynamic> feature) {
+    final p = feature['properties'] as Map<String, dynamic>? ?? {};
+    return (p['citycode'] ?? '').toString().startsWith('50') ||
+        (p['postcode'] ?? '').toString().startsWith('50');
+  }
+
   void _suggest(String query) {
     _timer?.cancel();
     final id = ++_request;
-    if (query.trim().length < 3) {
-      setState(() => _suggestions = []);
-      return;
-    }
-    _timer = Timer(const Duration(milliseconds: 350), () async {
+    final value = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final words = value.split(' ').where((word) => word.length >= 2).length;
+    final limit = words <= 1 ? 12 : (words <= 3 ? 8 : 5);
+    setState(() {
+      _suggestions = [];
+      _suggestionStatus = null;
+      _suggesting = value.length >= 2;
+      _busy = false;
+    });
+    if (value.length < 2) return;
+    _timer = Timer(const Duration(milliseconds: 150), () async {
       try {
-        final uri = Uri.https('data.geopf.fr', '/geocodage/search',
-            {'q': query.trim(), 'limit': '10'});
-        final response = await http.get(uri).timeout(const Duration(seconds: 8));
-        if (response.statusCode != 200) return;
+        final response = await _addressClient
+            .get(_addressUri(value, limit))
+            .timeout(const Duration(seconds: 6));
+        if (!mounted || id != _request) return;
+        if (response.statusCode != 200) throw StateError('BAN HTTP');
         final features = (jsonDecode(response.body) as Map<String, dynamic>)['features']
             as List<dynamic>? ?? [];
+        final seen = <String>{};
         final matches = features.cast<Map<String, dynamic>>().where((feature) {
+          if (!_inManche(feature)) return false;
           final p = feature['properties'] as Map<String, dynamic>? ?? {};
-          return (p['citycode'] ?? '').toString().startsWith('50') ||
-              (p['postcode'] ?? '').toString().startsWith('50');
-        }).take(5).toList();
-        if (mounted && id == _request) setState(() => _suggestions = matches);
+          final label = (p['label'] ?? '').toString();
+          return label.isNotEmpty && seen.add(label.toLowerCase());
+        }).take(limit).toList();
+        setState(() {
+          _suggestions = matches;
+          _suggesting = false;
+          _suggestionStatus = matches.isEmpty ? 'Aucune adresse correspondante.' : null;
+        });
       } catch (_) {
-        if (mounted && id == _request) setState(() => _suggestions = []);
+        if (mounted && id == _request) setState(() {
+          _suggesting = false;
+          _suggestionStatus = 'Recherche indisponible. Réessayez.';
+        });
       }
     });
   }
@@ -193,6 +227,9 @@ class _MapScreenState extends State<MapScreen> {
       _selected = point;
       _route = [];
       _suggestions = [];
+      _suggesting = false;
+      _suggestionStatus = null;
+      _busy = false;
       _message = _search.text;
     });
     FocusScope.of(context).unfocus();
@@ -203,11 +240,17 @@ class _MapScreenState extends State<MapScreen> {
   Future<void> _findAddress() async {
     final query = _search.text.trim();
     if (query.isEmpty) return;
-    setState(() => _busy = true);
+    _timer?.cancel();
+    final id = ++_request;
+    setState(() {
+      _busy = true;
+      _suggesting = false;
+      _suggestionStatus = null;
+      _suggestions = [];
+    });
     try {
-      final uri = Uri.https('data.geopf.fr', '/geocodage/search',
-          {'q': query, 'limit': '5'});
-      final response = await http.get(uri).timeout(const Duration(seconds: 12));
+      final response = await _addressClient.get(_addressUri(query, 5)).timeout(const Duration(seconds: 12));
+      if (!mounted || id != _request) return;
       if (response.statusCode != 200) {
         throw Exception('Service de recherche indisponible');
       }
@@ -239,9 +282,9 @@ class _MapScreenState extends State<MapScreen> {
       });
       _controller.move(point, 16);
     } catch (_) {
-      setState(() => _message = 'Recherche impossible. Vérifiez la connexion.');
+      if (mounted && id == _request) setState(() => _message = 'Recherche impossible. Vérifiez la connexion.');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && id == _request) setState(() => _busy = false);
     }
   }
 
@@ -349,6 +392,7 @@ class _MapScreenState extends State<MapScreen> {
   void dispose() {
     _timer?.cancel();
     _banTimer?.cancel();
+    _addressClient.close();
     _search.dispose();
     _controller.dispose();
     super.dispose();
@@ -428,9 +472,16 @@ class _MapScreenState extends State<MapScreen> {
               label: Text(_routing ? 'Calcul du trajet…' : 'Y aller'),
             ),
           ),
+        if (_suggesting)
+          const LinearProgressIndicator(minHeight: 2),
+        if (_suggestionStatus != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Text(_suggestionStatus!),
+          ),
         if (_suggestions.isNotEmpty)
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 210),
+            constraints: const BoxConstraints(maxHeight: 280),
             child: ListView.builder(
               shrinkWrap: true,
               itemCount: _suggestions.length,
