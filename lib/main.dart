@@ -47,6 +47,7 @@ class _MapScreenState extends State<MapScreen> {
   List<dynamic> _visibleBan = [];
   Timer? _banTimer;
   bool _banEnabled = true;
+  bool _orthoEnabled = false;
 
   @override
   void initState() {
@@ -359,6 +360,23 @@ class _MapScreenState extends State<MapScreen> {
       appBar: AppBar(
         title: const Text('Adressage Libre Manche'),
         actions: [
+          PopupMenuButton<bool>(
+            tooltip: 'Changer le fond de plan',
+            icon: Icon(_orthoEnabled ? Icons.satellite_alt : Icons.map_outlined),
+            onSelected: (ortho) => setState(() => _orthoEnabled = ortho),
+            itemBuilder: (context) => [
+              CheckedPopupMenuItem<bool>(
+                value: false,
+                checked: !_orthoEnabled,
+                child: const Text('OpenStreetMap'),
+              ),
+              CheckedPopupMenuItem<bool>(
+                value: true,
+                checked: _orthoEnabled,
+                child: const Text('Orthophoto IGN'),
+              ),
+            ],
+          ),
           IconButton(
             tooltip: _banEnabled ? 'Masquer les noms BAN' : 'Afficher les noms BAN',
             icon: Icon(_banEnabled ? Icons.layers : Icons.layers_clear),
@@ -436,10 +454,19 @@ class _MapScreenState extends State<MapScreen> {
             onPositionChanged: (camera, _) => _updateBan(camera.center, camera.zoom),
           ),
           children: [
-            TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'fr.gpsmanche.app',
-            ),
+            if (_orthoEnabled)
+              TileLayer(
+                key: const ValueKey('ign-ortho'),
+                urlTemplate: 'https://data.geopf.fr/wmts?SERVICE=WMTS&VERSION=1.0.0&REQUEST=GetTile&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/jpeg&TILEMATRIX={z}&TILECOL={x}&TILEROW={y}',
+                maxNativeZoom: 19,
+                userAgentPackageName: 'fr.gpsmanche.app',
+              )
+            else
+              TileLayer(
+                key: const ValueKey('osm'),
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'fr.gpsmanche.app',
+              ),
             if (_banEnabled && _visibleBan.isNotEmpty)
               MarkerLayer(markers: [
                 for (final item in _visibleBan)
@@ -478,9 +505,13 @@ class _MapScreenState extends State<MapScreen> {
                 Marker(point: _position!, width: 32, height: 32,
                   child: const Icon(Icons.my_location, size: 30, color: Colors.blue)),
             ]),
-            const RichAttributionWidget(
+            RichAttributionWidget(
+              key: ValueKey(_orthoEnabled),
               attributions: [
-                TextSourceAttribution('© OpenStreetMap contributors'),
+                if (_orthoEnabled)
+                  const TextSourceAttribution('© IGN – BD ORTHO® – Licence ouverte Etalab 2.0')
+                else
+                  const TextSourceAttribution('© OpenStreetMap contributors'),
               ],
             ),
           ],
