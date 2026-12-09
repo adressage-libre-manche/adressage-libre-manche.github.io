@@ -38,6 +38,8 @@ class _MapScreenState extends State<MapScreen> {
   LatLng? _position;
   List<LatLng> _route = [];
   bool _routing = false;
+  int _routeRequest = 0;
+  final FocusNode _searchFocus = FocusNode();
   String _message = 'Recherchez une adresse dans la Manche.';
   bool _busy = false;
   Timer? _timer;
@@ -215,6 +217,24 @@ class _MapScreenState extends State<MapScreen> {
     });
   }
 
+  void _clearAddress() {
+    _timer?.cancel();
+    ++_request;
+    ++_routeRequest;
+    setState(() {
+      _search.clear();
+      _selected = null;
+      _route = [];
+      _suggestions = [];
+      _suggesting = false;
+      _suggestionStatus = null;
+      _busy = false;
+      _routing = false;
+      _message = 'Recherchez une adresse dans la Manche.';
+    });
+    _searchFocus.requestFocus();
+  }
+
   void _selectSuggestion(Map<String, dynamic> feature) {
     final p = feature['properties'] as Map<String, dynamic>? ?? {};
     final coords = (feature['geometry'] as Map<String, dynamic>)['coordinates']
@@ -345,6 +365,7 @@ class _MapScreenState extends State<MapScreen> {
       return;
     }
     if (_routing) return;
+    final routeId = ++_routeRequest;
     setState(() => _routing = true);
     try {
       final start = _position!;
@@ -367,7 +388,7 @@ class _MapScreenState extends State<MapScreen> {
         final xy = raw as List<dynamic>;
         return LatLng((xy[1] as num).toDouble(), (xy[0] as num).toDouble());
       }).toList();
-      if (!mounted || points.isEmpty) return;
+      if (!mounted || routeId != _routeRequest || points.isEmpty) return;
       final distanceKm = (route['distance'] as num).toDouble() / 1000;
       final minutes = ((route['duration'] as num).toDouble() / 60).round();
       setState(() {
@@ -379,12 +400,12 @@ class _MapScreenState extends State<MapScreen> {
         padding: const EdgeInsets.all(36),
       ));
     } catch (_) {
-      if (mounted) setState(() {
+      if (mounted && routeId == _routeRequest) setState(() {
         _route = [];
         _message = 'Itinéraire indisponible. Vérifiez la connexion et réessayez.';
       });
     } finally {
-      if (mounted) setState(() => _routing = false);
+      if (mounted && routeId == _routeRequest) setState(() => _routing = false);
     }
   }
 
@@ -393,6 +414,7 @@ class _MapScreenState extends State<MapScreen> {
     _timer?.cancel();
     _banTimer?.cancel();
     _addressClient.close();
+    _searchFocus.dispose();
     _search.dispose();
     _controller.dispose();
     super.dispose();
@@ -443,12 +465,20 @@ class _MapScreenState extends State<MapScreen> {
           child: Row(children: [
             Expanded(child: TextField(
               controller: _search,
+              focusNode: _searchFocus,
               onChanged: _suggest,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _findAddress(),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Adresse ou lieu dans la Manche',
-                border: OutlineInputBorder(),
+                border: const OutlineInputBorder(),
+                suffixIcon: _search.text.isNotEmpty
+                    ? IconButton(
+                        tooltip: 'Effacer l’adresse',
+                        icon: const Icon(Icons.close),
+                        onPressed: _clearAddress,
+                      )
+                    : null,
               ),
             )),
             IconButton(
